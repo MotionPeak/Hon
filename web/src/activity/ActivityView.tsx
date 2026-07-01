@@ -544,6 +544,13 @@ export function ActivityView() {
             );
             await refresh();
           }}
+          onSaveDetails={(fields) => {
+            // TxnDetailsEditor already PATCHed via its mutation; mirror the
+            // saved fields into the open sidebar (refresh() updates the list,
+            // not `moving`) and refetch so the row shows the new title.
+            setMoving((m) => (m ? { ...m, customTitle: fields.customTitle, notes: fields.notes } : m));
+            void refresh();
+          }}
           currentFreq={
             (merchantFreqs[merchantKey(moving.description)] as Frequency | undefined) ?? null
           }
@@ -1010,13 +1017,16 @@ interface CategoryPickerProps {
   onUnlinkRefund: (refundId: string) => void | Promise<void>;
   onLinkLoan: (loanId: string) => void | Promise<void>;
   onUnlinkLoan: () => void | Promise<void>;
+  /** Fired after the title/notes save succeeds — refreshes the manually-fetched
+   *  Activity state (the mutation's cache invalidation doesn't reach it). */
+  onSaveDetails: (fields: { customTitle: string | null; notes: string | null }) => void;
 }
 
 function CategoryPickerSidebar(
   {
     transaction, allTransactions, links, categories, loans, currentFreq,
     excluded, ruleMatched, onSetExcluded, savings, onSetSavings,
-    onClose, onSaved,
+    onClose, onSaved, onSaveDetails,
     onLinkRefund, onUnlinkRefund, onLinkLoan, onUnlinkLoan,
   }: CategoryPickerProps,
 ) {
@@ -1195,7 +1205,7 @@ function CategoryPickerSidebar(
               </div>
             )}
 
-            <TxnDetailsEditor transaction={transaction} />
+            <TxnDetailsEditor transaction={transaction} onSaved={onSaveDetails} />
 
             <RefundSection
               transaction={transaction}

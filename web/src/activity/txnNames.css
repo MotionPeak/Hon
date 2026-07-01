@@ -21,3 +21,8 @@
 .txn-detail-input:focus,
 .txn-detail-notes:focus { outline: none; border-color: var(--accent); }
 .txn-detail-notes { resize: vertical; }
+
+/* Save feedback — makes success/failure explicit (the save is silent otherwise). */
+.txn-detail-msg { margin-top: 6px; font-size: 12px; font-weight: 600; }
+.txn-detail-msg.ok { color: #4caf50; }
+.txn-detail-msg.err { color: #e5534b; }
