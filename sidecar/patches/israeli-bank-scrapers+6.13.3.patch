@@ -33,44 +33,44 @@ index 4e821fa..f3cd2a4 100644
        processedDate: convertedDate,
        originalAmount: convertedAmount,
 diff --git a/node_modules/israeli-bank-scrapers/lib/scrapers/base-isracard-amex.js b/node_modules/israeli-bank-scrapers/lib/scrapers/base-isracard-amex.js
-index 0cd2096..59877b6 100644
+index 17393ab..8335560 100644
 --- a/node_modules/israeli-bank-scrapers/lib/scrapers/base-isracard-amex.js
 +++ b/node_modules/israeli-bank-scrapers/lib/scrapers/base-isracard-amex.js
-@@ -219,9 +219,25 @@ async function fetchAllTransactions(page, options, companyServiceOptions, startM
+@@ -303,13 +303,24 @@ async function fetchAllTransactions(page, options, companyServiceOptions, startM
        combinedTxns[accountNumber].push(...toBeAddedTxns);
      });
    });
-+  // Hon patch: Isracard/Amex expose no per-card balance, so each card's
-+  // outstanding is computed from its own scheduled-but-not-yet-billed
-+  // transactions — the same data the scraper already pulls. Counts every
-+  // charge that is either scheduled for today or later (processedDate is
-+  // the billing date) OR still pending — pending charges have no bill date
-+  // assigned yet but are real debt that will be billed next cycle. The
-+  // result is negative (debt) and matches the issuer's "next bill" figure.
++  // Hon patch: keep the card balance as the NEXT BILL computed from the card's
++  // own transactions (charges scheduled for today or later — processedDate is
++  // the billing date — OR still pending), so it matches Max/Cal and Hon's
++  // budget/projection, which treat a card balance as next-bill debt. Upstream's
++  // card-list balance is kept only for balanceDate/cardFrame. Negative = debt.
 +  const today = new Date().toISOString().slice(0, 10);
++  const nextBill = txns => txns.reduce((sum, txn) => {
++    const day = (txn.processedDate || '').slice(0, 10);
++    if (day && day >= today || txn.status === 'pending') sum += txn.chargedAmount || 0;
++    return sum;
++  }, 0);
    const accounts = Object.keys(combinedTxns).map(accountNumber => {
-+    const balance = combinedTxns[accountNumber].reduce((sum, txn) => {
-+      const day = (txn.processedDate || '').slice(0, 10);
-+      const upcoming = day && day >= today;
-+      const pending = txn.status === 'pending';
-+      if (upcoming || pending) sum += txn.chargedAmount || 0;
-+      return sum;
-+    }, 0);
+     const balance = cardBalances.get(accountNumber);
+     debug(`account ${accountNumber} balance ${balance ? 'matched' : 'not matched'}${balance ? `: ${balance.balance}` : ''}`);
      return {
        accountNumber,
-+      balance,
-       txns: combinedTxns[accountNumber]
+       txns: combinedTxns[accountNumber],
+-      balance: balance?.balance,
++      balance: nextBill(combinedTxns[accountNumber]),
+       balanceDate: balance?.balanceDate,
+       cardFrame: balance?.cardFrame
      };
-   });
 diff --git a/node_modules/israeli-bank-scrapers/lib/scrapers/discount.js b/node_modules/israeli-bank-scrapers/lib/scrapers/discount.js
-index 630d930..b2e041f 100644
+index 730371d..d0e7fce 100644
 --- a/node_modules/israeli-bank-scrapers/lib/scrapers/discount.js
 +++ b/node_modules/israeli-bank-scrapers/lib/scrapers/discount.js
 @@ -88,7 +88,10 @@ async function navigateOrErrorLabel(page) {
  }
  function getPossibleLoginResults() {
    const urls = {};
--  urls[_baseScraperWithBrowser.LoginResults.Success] = [`${BASE_URL}/apollo/retail/#/MY_ACCOUNT_HOMEPAGE`, `${BASE_URL}/apollo/retail2/#/MY_ACCOUNT_HOMEPAGE`, `${BASE_URL}/apollo/retail2/`];
+-  urls[_baseScraperWithBrowser.LoginResults.Success] = [`${BASE_URL}/apollo/retail/#/MY_ACCOUNT_HOMEPAGE`, `${BASE_URL}/apollo/retail2/#/MY_ACCOUNT_HOMEPAGE`, `${BASE_URL}/apollo/retail2/`, `${BASE_URL}/apollo/retail3/#/MY_ACCOUNT_HOMEPAGE`, `${BASE_URL}/apollo/retail3/`];
 +  // Hon patch: Discount bumps the retail app path over time (retail -> retail2
 +  // -> retail3 ...). A literal URL list silently breaks on each bump and the
 +  // login is misreported as UNKNOWN_ERROR, so match any retail<N> homepage.
@@ -98,65 +98,55 @@ index 4ffa0b2..fba8efe 100644
      };
    }
 diff --git a/node_modules/israeli-bank-scrapers/lib/scrapers/max.js b/node_modules/israeli-bank-scrapers/lib/scrapers/max.js
-index ab8e48d..5f8a87a 100644
+index fb37724..8cc00cb 100644
 --- a/node_modules/israeli-bank-scrapers/lib/scrapers/max.js
 +++ b/node_modules/israeli-bank-scrapers/lib/scrapers/max.js
-@@ -289,9 +289,25 @@ class MaxScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
-   }
-   async fetchData() {
-     const results = await fetchTransactions(this.page, this.options);
-+    // Hon patch: Max exposes no per-card balance, so each card's outstanding
-+    // is computed from its own scheduled-but-not-yet-billed transactions —
-+    // the same data the scraper already pulls. Counts every charge that is
-+    // either scheduled for today or later (paymentDate, mapped here to
-+    // `processedDate`) OR still pending — pending charges have no bill date
-+    // assigned yet but are real debt that will be billed next cycle. The
-+    // result is negative (debt) and matches Max's "next bill" figure.
+@@ -377,12 +377,23 @@ class MaxScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
+       allResults,
+       homePageCards
+     } = await fetchTransactions(this.page, this.options);
++    // Hon patch: keep the card balance as the NEXT BILL, not upstream's
++    // -(CreditLimit - OpenToBuy) (= all credit used, incl. future installments).
++    // Hon's budget/projection treat a card balance as next-bill debt. Sum the
++    // card's charges scheduled for today or later (paymentDate → processedDate)
++    // OR still pending (no bill date yet, billed next cycle). Negative = debt.
 +    const today = new Date().toISOString().slice(0, 10);
-     const accounts = Object.keys(results).map(accountNumber => {
-+      const balance = results[accountNumber].reduce((sum, txn) => {
-+        const day = (txn.processedDate || '').slice(0, 10);
-+        const upcoming = day && day >= today;
-+        const pending = txn.status === 'pending';
-+        if (upcoming || pending) sum += txn.chargedAmount || 0;
-+        return sum;
-+      }, 0);
++    const nextBill = txns => txns.reduce((sum, txn) => {
++      const day = (txn.processedDate || '').slice(0, 10);
++      if (day && day >= today || txn.status === 'pending') sum += txn.chargedAmount || 0;
++      return sum;
++    }, 0);
+     const accounts = Object.keys(allResults).map(accountNumber => {
+       const card = homePageCards.get(accountNumber);
        return {
          accountNumber,
-+        balance,
-         txns: results[accountNumber]
+         txns: allResults[accountNumber],
+-        balance: card ? getCardBalance(card) : undefined,
++        balance: nextBill(allResults[accountNumber]),
+         balanceDate: card ? getCardBalanceDate(card) : undefined,
+         cardFrame: card?.CreditLimit ?? undefined
        };
-     });
 diff --git a/node_modules/israeli-bank-scrapers/lib/scrapers/visa-cal.js b/node_modules/israeli-bank-scrapers/lib/scrapers/visa-cal.js
-index 6ffc49e..d9e0de7 100644
+index 1e38c90..7ad6939 100644
 --- a/node_modules/israeli-bank-scrapers/lib/scrapers/visa-cal.js
 +++ b/node_modules/israeli-bank-scrapers/lib/scrapers/visa-cal.js
-@@ -308,9 +308,27 @@ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
-       const transactions = convertParsedDataToTransactions(allMonthsData, pendingData, this.options);
-       debug('filter out old transactions');
-       const txns = this.options.outputData?.enableTransactionsFilterByDate ?? true ? (0, _transactions.filterOldTransactions)(transactions, (0, _moment.default)(startDate), this.options.combineInstallments || false) : transactions;
-+      // Hon patch: prefer Cal's reported next-bill total when the frames
-+      // endpoint returns one for this card; otherwise fall back to summing
-+      // the card's own scheduled-but-not-yet-billed and pending charges (the
-+      // same data the scraper already pulls), matching Max/Isracard. The
-+      // result is negative (debt) and matches Cal's "next bill" figure.
-+      let balance;
-+      if (frame?.nextTotalDebit != null) {
-+        balance = -frame.nextTotalDebit;
-+      } else {
-+        const today = new Date().toISOString().slice(0, 10);
-+        balance = transactions.reduce((sum, txn) => {
-+          const day = (txn.processedDate || '').slice(0, 10);
-+          const upcoming = day && day >= today;
-+          const pending = txn.status === 'pending';
-+          if (upcoming || pending) sum += txn.chargedAmount || 0;
-+          return sum;
-+        }, 0);
-+      }
-       return {
-         txns,
--        balance: frame?.nextTotalDebit != null ? -frame.nextTotalDebit : undefined,
-+        balance,
-         accountNumber: card.last4Digits
-       };
-     }));
+@@ -373,7 +373,18 @@ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
+     const transactions = convertParsedDataToTransactions(allMonthsData, pendingData, this.options);
+     debug('filter out old transactions');
+     const txns = this.options.outputData?.enableTransactionsFilterByDate ?? true ? (0, _transactions.filterOldTransactions)(transactions, (0, _moment.default)(startDate), this.options.combineInstallments || false) : transactions;
+-    const balanceAmount = getBalanceAmount(frame, accountGroup);
++    // Hon patch: keep the card balance as the NEXT BILL. Use Cal's own next-debit
++    // figures (per-card frame, then per-account group) when present; otherwise
++    // sum the card's charges scheduled for today or later OR still pending —
++    // NOT upstream's last fallback (frame limit - available = all credit used),
++    // since Hon's budget/projection treat a card balance as next-bill debt.
++    const nextDebit = frame?.nextTotalDebit ?? accountGroup?.nextTotalDebitForAccount;
++    const today = new Date().toISOString().slice(0, 10);
++    const balanceAmount = nextDebit != null ? nextDebit : -transactions.reduce((sum, txn) => {
++      const day = (txn.processedDate || '').slice(0, 10);
++      if (day && day >= today || txn.status === 'pending') sum += txn.chargedAmount || 0;
++      return sum;
++    }, 0);
+     const result = {
+       txns,
+       balance: balanceAmount != null ? -balanceAmount : undefined,
